@@ -1,0 +1,31 @@
+name: whocanpublish
+description: Can one stolen GitHub token publish your package? Checks publish workflows against the live environment, ruleset and secret settings.
+author: Prime-agentai
+branding:
+  icon: shield
+  color: orange
+inputs:
+  repo:
+    description: OWNER/REPO to check (default is this repository)
+    default: ${{ github.repository }}
+  fail-on:
+    description: high | medium | low | never
+    default: high
+  token:
+    description: Token for read-only API calls. An admin token also reveals bypass lists and secret scopes.
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+    - name: Run whocanpublish
+      shell: bash
+      env:
+        WHOCANPUBLISH_TOKEN: ${{ inputs.token }}
+        WCP_REPO: ${{ inputs.repo }}
+        WCP_FAIL_ON: ${{ inputs.fail-on }}
+        PYTHONPATH: ${{ github.action_path }}/src
+      run: |
+        wcp() { uv run --no-project --quiet --python 3.12 --with 'pyyaml>=6' python -m whocanpublish "$@"; }
+        wcp --format markdown --fail-on never "$WCP_REPO" >> "$GITHUB_STEP_SUMMARY" || true
+        wcp --fail-on "$WCP_FAIL_ON" "$WCP_REPO"

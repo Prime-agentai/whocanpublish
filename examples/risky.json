@@ -1,0 +1,90 @@
+{
+ "GET repos/acme/widget": {
+  "body": {
+   "default_branch": "main",
+   "permissions": {
+    "admin": true,
+    "maintain": true,
+    "pull": true,
+    "push": true
+   }
+  },
+  "status": 200
+ },
+ "GET repos/acme/widget/actions/secrets?per_page=100": {
+  "body": {
+   "secrets": [
+    {
+     "name": "NPM_TOKEN"
+    }
+   ]
+  },
+  "status": 200
+ },
+ "GET repos/acme/widget/contents/.github/workflows?ref=main": {
+  "body": [
+   {
+    "name": "npm.yml",
+    "path": ".github/workflows/npm.yml",
+    "type": "file"
+   },
+   {
+    "name": "release.yml",
+    "path": ".github/workflows/release.yml",
+    "type": "file"
+   }
+  ],
+  "status": 200
+ },
+ "GET repos/acme/widget/environments/pypi/deployment_protection_rules": {
+  "body": {
+   "custom_deployment_protection_rules": []
+  },
+  "status": 200
+ },
+ "GET repos/acme/widget/environments/pypi/secrets?per_page=100": {
+  "body": {
+   "secrets": []
+  },
+  "status": 200
+ },
+ "GET repos/acme/widget/environments?per_page=100": {
+  "body": {
+   "environments": [
+    {
+     "can_admins_bypass": true,
+     "deployment_branch_policy": null,
+     "name": "pypi",
+     "protection_rules": [
+      {
+       "prevent_self_review": false,
+       "reviewers": [
+        {
+         "reviewer": {
+          "login": "maintainer"
+         },
+         "type": "User"
+        }
+       ],
+       "type": "required_reviewers"
+      }
+     ]
+    }
+   ],
+   "total_count": 1
+  },
+  "status": 200
+ },
+ "GET repos/acme/widget/rulesets?per_page=100&includes_parents=true": {
+  "body": [],
+  "status": 200
+ },
+ "RAW repos/acme/widget/contents/.github/workflows/npm.yml?ref=main": {
+  "body": "\nname: npm\non:\n  release:\n    types: [published]\njobs:\n  npm:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-node@v4\n        with:\n          registry-url: https://registry.npmjs.org\n      - run: npm ci && npm publish --access public\n        env:\n          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}\n  image:\n    runs-on: ubuntu-latest\n    permissions:\n      packages: write\n    steps:\n      - uses: docker/login-action@v3\n        with:\n          registry: ghcr.io\n          username: ${{ github.actor }}\n          password: ${{ secrets.GITHUB_TOKEN }}\n      - uses: docker/build-push-action@v6\n        with:\n          push: true\n          tags: ghcr.io/acme/widget:latest\n",
+  "status": 200
+ },
+ "RAW repos/acme/widget/contents/.github/workflows/release.yml?ref=main": {
+  "body": "\nname: release\non:\n  push:\n    tags: [\"v*\"]\njobs:\n  build:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - run: python -m build\n  publish:\n    needs: build\n    runs-on: ubuntu-latest\n    environment:\n      name: pypi\n      url: https://pypi.org/p/widget\n    permissions:\n      id-token: write\n    steps:\n      - uses: pypa/gh-action-pypi-publish@release/v1\n",
+  "status": 200
+ }
+}
