@@ -116,6 +116,10 @@ def render_json(reports: list[RepoReport]) -> str:
     return json.dumps({"version": 1, "repos": [to_dict(r) for r in reports]}, indent=2) + "\n"
 
 
+def _md(text: str) -> str:
+    return text.replace("|", "\\|").replace("\n", " ")
+
+
 def render_markdown(report: RepoReport) -> str:
     lines = [f"### whocanpublish: `{report.repo}`", ""]
     if not report.paths:
@@ -126,13 +130,13 @@ def render_markdown(report: RepoReport) -> str:
         v = p.verdict
         cell = "direct API" if p.direct else None
         lines.append(
-            f"| `{p.job.ref}` | {', '.join(p.job.registries)} | "
+            f"| `{_md(p.job.ref)}` | {', '.join(p.job.registries)} | "
             f"{cell or VERDICT_TEXT[v['reviewer']]} | {cell or VERDICT_TEXT[v['writer']]} |"
         )
     if report.findings:
         lines += ["", "| severity | id | finding | fix |", "|---|---|---|---|"]
         for f in report.findings:
-            lines.append(f"| {f.severity} | {f.id} | {f.title} (`{f.location}`) | {f.fix} |")
+            lines.append(f"| {f.severity} | {f.id} | {_md(f.title)} (`{_md(f.location)}`) | {_md(f.fix)} |")
     if report.settings.unreadable:
         lines += ["", "Could not read: " + "; ".join(dict.fromkeys(report.settings.unreadable))]
     return "\n".join(lines) + "\n"

@@ -61,6 +61,10 @@ def _exit_code(reports: list[RepoReport], fail_on: str) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:  # legacy Windows consoles cannot encode › and →
+            reconfigure(errors="replace")
     args = build_parser().parse_args(argv)
     repos: list[str] = list(args.repos)
     if not repos and os.environ.get("GITHUB_REPOSITORY"):

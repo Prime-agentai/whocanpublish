@@ -128,3 +128,10 @@ def test_module_entrypoint(tmp_path: Path) -> None:
                          capture_output=True, text=True, cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT / "src")})
     assert out.returncode == 0, out.stderr
     assert "No publish jobs found in 0 workflow file(s)." in out.stdout
+
+
+def test_markdown_escapes_pipes_in_expression_environments(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    gh = FakeGitHub().workflow("release.yml", PYPI_OIDC.replace("name: pypi", "name: ${{ inputs.dev && 'test' || 'pypi' }}"))
+    main(["--replay", str(replay_file(tmp_path, gh)), "--format", "markdown", "--fail-on", "never", gh.repo])
+    row = next(line for line in capsys.readouterr().out.splitlines() if "WCP011" in line)
+    assert row.count(" | ") == 3 and "\\|\\|" in row

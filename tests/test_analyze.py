@@ -242,3 +242,12 @@ def test_broken_workflow_is_reported_not_fatal(gh: FakeGitHub) -> None:
     r = run(gh, NO_ENV)
     assert len(r.paths) == 1
     assert any("broken.yml" in e for e in r.workflow_errors)
+
+
+def test_no_reviewers_but_reviewed_branch_is_low(gh: FakeGitHub) -> None:
+    gh.environment("pypi", policy="custom", ref_policies=[("main", "branch")])
+    gh.ruleset("main", "branch", ["~DEFAULT_BRANCH"],
+               [{"type": "pull_request", "parameters": {"required_approving_review_count": 1}}], bypass=[])
+    r = run(gh)
+    wcp4 = next(f for f in r.findings if f.id == "WCP004")
+    assert wcp4.severity == "low" and "code review" in wcp4.title

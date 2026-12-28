@@ -299,8 +299,11 @@ def _findings(report: RepoReport) -> list[Finding]:
                 add("WCP003", "high", f"environment {env.name!r} has no deployment branch policy; a pushed branch with an edited workflow can deploy to it",
                     loc, f"Settings → Environments → {env.name} → Deployment branches and tags → Selected, allow only your release tag pattern (e.g. `v*`).")
             if not env.has_reviewers and not env.protection_apps:
-                add("WCP004", "high", f"environment {env.name!r} has no required reviewers or protection app; nothing waits for a human",
-                    loc, f"Add required reviewers to {env.name!r} and turn on 'Prevent self-review', or attach a protection app that needs a second factor.")
+                fix = f"Add required reviewers to {env.name!r} and turn on 'Prevent self-review', or attach a protection app that needs a second factor."
+                if path.ref_gate["writer"].state == OPEN:
+                    add("WCP004", "high", f"environment {env.name!r} has no required reviewers or protection app; nothing waits for a human", loc, fix)
+                else:
+                    add("WCP004", "low", f"environment {env.name!r} has no required reviewers; the only human check is code review on the refs it accepts, never the release itself", loc, fix)
             if env.has_reviewers and not env.prevent_self_review and not env.protection_apps:
                 add("WCP005", "medium", f"environment {env.name!r}: reviewers can approve their own runs, so one reviewer's stolen token both starts and approves a release",
                     loc, f"Turn on 'Prevent self-review' for {env.name!r} and keep at least two reviewers.")

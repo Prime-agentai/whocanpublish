@@ -84,6 +84,18 @@ RUN_RULES: tuple[RunRule, ...] = tuple(
     )
 )
 DRY_RUN = re.compile(r"--dry-run\b")
+TEST_REGISTRY = re.compile(r"test\.pypi\.org|\btestpypi\b", re.I)
+# A repo script that publishes (scripts/publish, ./bin/publish-pypi, "$RUNNER_TEMP/x-publish-npm",
+# scripts/publish-packages.mts). It needs a path separator, so prose like `echo publish` never matches.
+PUBLISH_SCRIPT = re.compile(r"[\w.${}\"'-]*/[\w.-]*publish[\w.-]*", re.I)
+SCRIPT_REGISTRY = (
+    (re.compile(r"pypi|twine|wheel", re.I), "pypi"),
+    (re.compile(r"npm|node|packages\.m?[jt]s", re.I), "npm"),
+    (re.compile(r"crate|cargo", re.I), "crates.io"),
+    (re.compile(r"gem", re.I), "rubygems"),
+    (re.compile(r"docker|image|container", re.I), "container"),
+    (re.compile(r"nuget", re.I), "nuget"),
+)
 
 
 @dataclass(frozen=True)
@@ -248,12 +260,67 @@ def _method(registry: str, secrets: set[str], oidc: bool, oidc_capable: bool) ->
     return "unknown"
 
 
-def _publish_steps(job: dict[str, Any], job_env_secrets: set[str], oidc: bool) -> list[PublishStep]:
+# Environment variables each registry's tooling reads its credential from.
+CREDENTIAL_ENV: dict[str, tuple[str, ...]] = {
+    "pypi": ("TWINE_PASSWORD", "UV_PUBLISH_TOKEN", "UV_PUBLISH_PASSWORD", "FLIT_PASSWORD",
+             "PDM_PUBLISH_PASSWORD", "HATCH_INDEX_AUTH", "POETRY_PYPI_TOKEN_", "POETRY_HTTP_BASIC_"),
+    "npm": ("NODE_AUTH_TOKEN", "NPM_TOKEN", "NPM_AUTH_TOKEN", "NPM_CONFIG_TOKEN", "NPM_CONFIG__AUTH"),
+    "crates.io": ("CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_"),
+    "rubygems": ("GEM_HOST_API_KEY", "RUBYGEMS_API_KEY"),
+    "nuget": ("NUGET_API_KEY", "NUGET_AUTH_TOKEN"),
+    "vscode-marketplace": ("VSCE_PAT",),
+    "open-vsx": ("OVSX_PAT",),
+    "maven": ("MAVEN_", "OSSRH_", "SONATYPE_", "ORG_GRADLE_PROJECT_", "JRELEASER_"),
+    "container": ("DOCKER_PASSWORD", "DOCKERHUB_TOKEN", "REGISTRY_PASSWORD"),
+    "github-release": ("GITHUB_TOKEN", "GH_TOKEN", "GORELEASER_", "HOMEBREW_"),
+}
+# A secret whose own name says it is a publish credential counts wherever it is exported.
+CREDENTIAL_NAME = re.compile(
+    r"NPM|PYPI|TWINE|CARGO|CRATES|RUBYGEMS|GEM_HOST|NUGET|DOCKER|VSCE|OVSX|SONATYPE|OSSRH|MAVEN|JSR|PUBLISH",
+    re.I,
+)
+
+
+def _env_map(*layers: Any) -> dict[str, Any]:
+    """Workflow, job and step ``env`` merged by key, later layers winning (as Actions does)."""
+    merged: dict[str, Any] = {}
+    for layer in layers:
+        if isinstance(layer, dict):
+            merged.update({str(k): v for k, v in layer.items()})
+    return merged
+
+
+def _credential_secrets(registry: str, inherited_env: dict[str, Any], step: dict[str, Any],
+                        inline: Any) -> set[str]:
+    """Secrets that plausibly authenticate this publish step (not every secret in scope).
+
+    Counted: secrets inline in the publishing step (its ``run``/``with``) or in the
+    step's own ``env``; and inherited job/workflow env vars that the registry's
+    tooling reads, or whose secret is named for a registry. A build-cache token
+    exported workflow-wide is not a publish credential.
+    """
+    creds = secret_names(inline)
+    step_env = step.get("env") if isinstance(step.get("env"), dict) else {}
+    creds |= secret_names(step_env)
+    prefixes = CREDENTIAL_ENV.get(registry, ())
+    for key, value in inherited_env.items():
+        if isinstance(step_env, dict) and key in step_env:
+            continue  # overridden by the step itself
+        names = secret_names(value)
+        if not names:
+            continue
+        if key.upper().startswith(prefixes) or any(CREDENTIAL_NAME.search(n) for n in names):
+            creds |= names
+    return creds
+
+
+def _publish_steps(job: dict[str, Any], inherited_env: dict[str, Any], oidc: bool) -> list[PublishStep]:
     steps = job.get("steps")
     if not isinstance(steps, list):
         return []
     # Registry logins earlier in the job (docker/login-action etc.) carry the container credential.
     login_secrets: set[str] = set()
+    login_github_token = False
     out: list[PublishStep] = []
     for index, step in enumerate(steps):
         if not isinstance(step, dict):
@@ -262,12 +329,13 @@ def _publish_steps(job: dict[str, Any], job_env_secrets: set[str], oidc: bool) -
         uses_l = uses.lower()
         raw_with = step.get("with")
         with_: dict[str, Any] = raw_with if isinstance(raw_with, dict) else {}
-        step_env_secrets = secret_names(step.get("env"))
+        if TEST_REGISTRY.search(" ".join(_strings([with_, step.get("run"), step.get("env")]))):
+            continue  # a rehearsal against a test index is not a release
         if uses_l.startswith(("docker/login-action", "redhat-actions/podman-login")):
             login_secrets |= secret_names(with_)
+            password = str(with_.get("password", ""))
+            login_github_token |= "secrets.GITHUB_TOKEN" in password or "github.token" in password
             continue
-        if uses_l.startswith("actions/setup-node") and with_.get("registry-url"):
-            login_secrets |= step_env_secrets
         label = _step_label(step, index)
         if uses:
             for rule in USES_RULES:
@@ -275,11 +343,11 @@ def _publish_steps(job: dict[str, Any], job_env_secrets: set[str], oidc: bool) -
                     continue
                 if rule.requires_input and not _truthy(with_.get(rule.requires_input)):
                     break
-                creds = secret_names({k: with_.get(k) for k in rule.credential_inputs})
-                creds |= step_env_secrets | job_env_secrets
+                inline = {k: with_.get(k) for k in rule.credential_inputs}
+                creds = _credential_secrets(rule.registry, inherited_env, step, inline)
                 if rule.registry == "container":
                     creds |= login_secrets
-                method = _method(rule.registry, creds, oidc, rule.oidc_capable)
+                method = _method(rule.registry, creds, oidc and not login_github_token, rule.oidc_capable)
                 out.append(PublishStep(index, label, rule.registry, method, tuple(sorted(creds)), uses))
                 break
             continue
@@ -295,13 +363,49 @@ def _publish_steps(job: dict[str, Any], job_env_secrets: set[str], oidc: bool) -
             line = body[match.start(): line_end if line_end != -1 else len(body)]
             if DRY_RUN.search(line):
                 continue
-            creds = step_env_secrets | job_env_secrets | secret_names(run)
-            if run_rule.registry in ("container", "npm"):
+            creds = _credential_secrets(run_rule.registry, inherited_env, step, body)
+            if run_rule.registry == "container":
                 creds |= login_secrets
             method = _method(run_rule.registry, creds, oidc, run_rule.registry in OIDC_REGISTRIES)
             out.append(PublishStep(index, label, run_rule.registry, method, tuple(sorted(creds)), line.strip()[:120]))
             break
+        else:
+            script = _publish_script(body, step, inherited_env, oidc)
+            if script is not None:
+                registry, creds, evidence = script
+                method = _method(registry, creds, oidc, True)
+                out.append(PublishStep(index, label, registry, method, tuple(sorted(creds)), evidence))
     return out
+
+
+def _publish_script(body: str, step: dict[str, Any], inherited_env: dict[str, Any],
+                    oidc: bool) -> tuple[str, set[str], str] | None:
+    """A step that runs a repo publish script, if the job also holds a way to publish.
+
+    Without a credential or ``id-token: write`` a "publish" script is most often a
+    CI rehearsal, so it is not counted.
+    """
+    match = PUBLISH_SCRIPT.search(body)
+    if match is None:
+        return None
+    path = match.group(0).strip("\"'")
+    env = _env_map(inherited_env, step.get("env"))
+    registry = "unknown"
+    for pattern, reg in SCRIPT_REGISTRY:
+        if pattern.search(path.rsplit("/", 1)[-1]):
+            registry = reg
+            break
+    if registry == "unknown":
+        for reg, keys in CREDENTIAL_ENV.items():
+            if reg != "github-release" and any(k.upper().startswith(keys) and secret_names(v) for k, v in env.items()):
+                registry = reg
+                break
+    if registry == "unknown" or "test" in path.rsplit("/", 1)[-1].lower():
+        return None  # cannot say what it publishes to, or it is a publishing test
+    creds = _credential_secrets(registry, inherited_env, step, body)
+    if not creds and not oidc:
+        return None
+    return registry, creds, path[:120]
 
 
 def parse_workflow(name: str, text: str) -> list[PublishJob]:
@@ -316,7 +420,6 @@ def parse_workflow(name: str, text: str) -> list[PublishJob]:
     on = doc.get("on", doc.get(True))
     triggers = _triggers(on)
     wf_oidc = _id_token_write(doc.get("permissions"))
-    wf_env_secrets = secret_names(doc.get("env"))
     jobs = doc.get("jobs")
     if not isinstance(jobs, dict):
         return []
@@ -328,8 +431,7 @@ def parse_workflow(name: str, text: str) -> list[PublishJob]:
         # No `permissions` anywhere: the repo default token never includes id-token: write.
         oidc = bool(job_oidc if job_oidc is not None else wf_oidc)
         env_name, dynamic = _environment(job)
-        job_env_secrets = wf_env_secrets | secret_names(job.get("env"))
-        steps = _publish_steps(job, job_env_secrets, oidc)
+        steps = _publish_steps(job, _env_map(doc.get("env"), job.get("env")), oidc)
         if not steps:
             continue
         found.append(

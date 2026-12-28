@@ -144,3 +144,78 @@ def test_non_mapping_documents_are_ignored() -> None:
 
 def test_secret_names_skips_github_token() -> None:
     assert secret_names({"a": "${{ secrets.GITHUB_TOKEN }} ${{ secrets.X }}", "b": ["${{secrets.Y}}"]}) == {"X", "Y"}
+
+
+def test_job_env_overrides_workflow_env_and_cache_tokens_are_not_credentials() -> None:
+    # Shape of a real release workflow: a build-cache secret exported workflow-wide,
+    # blanked by the publish job, which publishes with OIDC.
+    text = """
+on: push
+env:
+  TURBO_TOKEN: ${{ github.ref == 'refs/heads/main' && secrets.TURBO_TOKEN || '' }}
+  CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      TURBO_TOKEN: ""
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          registry-url: https://registry.npmjs.org
+      - run: npm publish pkg.tgz --access=public
+"""
+    job = one(text)
+    assert job.secrets == [] and job.methods == ["oidc"]
+
+
+def test_registry_named_secret_in_workflow_env_counts() -> None:
+    text = "on: push\nenv:\n  TOKEN: ${{ secrets.NPM_PUBLISH_TOKEN }}\njobs:\n  p:\n    runs-on: x\n    steps:\n      - run: npm publish\n"
+    assert one(text).secrets == ["NPM_PUBLISH_TOKEN"]
+
+
+def test_known_credential_variable_counts_whatever_the_secret_name() -> None:
+    text = "on: push\njobs:\n  p:\n    runs-on: x\n    env:\n      CARGO_REGISTRY_TOKEN: ${{ secrets.CRATES }}\n    steps:\n      - run: cargo publish\n"
+    assert one(text).secrets == ["CRATES"]
+    text = "on: push\njobs:\n  p:\n    runs-on: x\n    env:\n      SENTRY_AUTH: ${{ secrets.SENTRY }}\n    steps:\n      - run: cargo publish\n"
+    assert one(text).secrets == []
+
+
+@pytest.mark.parametrize("run,env,perm,registry,secrets", [
+    ("scripts/publish", "TWINE_USERNAME: __token__\n          TWINE_PASSWORD: ${{ secrets.PYPI_TOKEN }}", False, "pypi", ["PYPI_TOKEN"]),
+    ("bash ./bin/publish-pypi", "", True, "pypi", []),
+    ('bash "${RUNNER_TEMP}/acme-publish-npm"', "", True, "npm", []),
+    ("node scripts/publish-packages.mts '{}'", "", True, "npm", []),
+    ("./tools/publish.sh", "NODE_AUTH_TOKEN: ${{ secrets.TOKEN }}", False, "npm", ["TOKEN"]),
+])
+def test_publish_scripts(run: str, env: str, perm: bool, registry: str, secrets: list[str]) -> None:
+    step = f"      - run: {run}\n" + (f"        env:\n          {env}\n" if env else "")
+    job = one(wf(step, job_extra="    permissions:\n      id-token: write" if perm else ""))
+    assert job.registries == [registry]
+    assert job.secrets == secrets
+    assert job.methods == (["secret"] if secrets else ["oidc"])
+
+
+def test_publish_script_without_any_credential_is_a_rehearsal() -> None:
+    assert parse_workflow("ci.yml", wf('      - run: node scripts/steady/publish.mts "$staged" "$staged-published"')) == []
+    assert parse_workflow("ci.yml", wf("      - run: echo publish done")) == []
+
+
+def test_ghcr_login_with_github_token_stays_direct_even_with_id_token() -> None:
+    steps = (
+        "      - uses: docker/login-action@v3\n        with:\n          password: ${{ secrets.GITHUB_TOKEN }}\n"
+        "      - uses: docker/build-push-action@v6\n        with:\n          push: true"
+    )
+    assert one(wf(steps, job_extra="    permissions:\n      id-token: write\n      packages: write")).methods == ["github-token"]
+
+
+def test_test_index_and_unknown_or_test_scripts_are_not_releases() -> None:
+    perm = "    permissions:\n      id-token: write"
+    testpypi = "      - uses: pypa/gh-action-pypi-publish@v1\n        with:\n          repository-url: https://test.pypi.org/legacy/"
+    assert parse_workflow("w.yml", wf(testpypi, job_extra=perm)) == []
+    assert parse_workflow("w.yml", wf("      - run: uv publish --index testpypi", job_extra=perm)) == []
+    assert parse_workflow("w.yml", wf("      - run: uv run scripts/publish_test_inventory.py publish", job_extra=perm)) == []
+    assert parse_workflow("w.yml", wf("      - run: uv run scripts/publish/test_publish.py all", job_extra=perm)) == []
+    assert parse_workflow("w.yml", wf("      - run: scripts/publish-report.sh", job_extra=perm)) == []
