@@ -34,6 +34,8 @@ def render_text(report: RepoReport) -> str:
         lines.append(_job_header(path))
         triggers = "; ".join(t.describe() for t in path.job.triggers) or "(none)"
         lines.append(f"  triggers   {triggers}")
+        if path.job.reusable:
+            lines.append(f"  runs       reusable workflow {path.job.reusable} (the caller's environment, secrets and trigger)")
         if path.direct:
             lines.append("  verdict    direct: a write token can do this over the API, no workflow gate applies")
             lines.append("")
@@ -89,6 +91,7 @@ def to_dict(report: RepoReport) -> dict[str, Any]:
                 "methods": p.job.methods,
                 "secrets": p.job.secrets,
                 "triggers": [t.describe() for t in p.job.triggers],
+                "reusable": p.job.reusable,
                 "direct": p.direct,
                 "gates": {
                     threat: {

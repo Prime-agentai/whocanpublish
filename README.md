@@ -121,7 +121,7 @@ jobs:
   whocanpublish:
     runs-on: ubuntu-latest
     steps:
-      - uses: Prime-agentai/whocanpublish@v0.1.0
+      - uses: Prime-agentai/whocanpublish@v0.2.0
         with:
           fail-on: high
           # token: ${{ secrets.ADMIN_READ_TOKEN }}  # optional: reveals bypass lists and secret scopes
@@ -159,12 +159,14 @@ complement each other.
 * Ruleset bypass lists, secret lists and classic branch protection details need an admin token.
 * Publish detection covers the common actions, CLIs and `publish` scripts; a release done by a tool
   it does not know is not seen. `--record` a run and open an issue with the file.
-* Reusable workflows are analyzed where they are defined; the caller's trigger is not traced yet.
+* Reusable workflows are followed (`uses: ./.github/workflows/x.yml` and `owner/repo/.github/workflows/x.yml@ref`,
+  up to 4 levels, 20 cross-repo reads per scan): the publish job is reported in the caller's context with the
+  caller's trigger and secret mapping. A callee that cannot be read (private repository, missing file) is
+  listed as not assessed, never silently skipped.
 
 ## Roadmap
 
 - [ ] `--org ORG`: scan every repository in an organization, ranked by verdict
-- [ ] trace `workflow_call` publish jobs back to their callers' triggers
 - [ ] PyPI/npm trusted-publisher check where the registry exposes it
 - [ ] SARIF output for code scanning
 - [ ] `--fix` that prints the exact `gh api` calls to apply each fix (never runs them)

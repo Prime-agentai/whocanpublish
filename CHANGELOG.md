@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2026-12-31)
+
+- Reusable workflows are followed. A caller job with `uses: ./.github/workflows/x.yml` or
+  `uses: owner/repo/.github/workflows/x.yml@ref` is expanded into the publish jobs of the callee,
+  reported as `caller.yml › job › callee-job` with the **caller's** trigger (before: only
+  `workflow_call`), environment and secrets. `secrets:` mappings and `secrets: inherit` are applied,
+  so a renamed secret is checked under its real name and an unpassed secret is not counted.
+- Before this, a job that only called a reusable workflow in another repository was dropped without a
+  word, and a publisher reached through one looked like it had no publish job. A callee that cannot
+  be read (private repository, missing file, over the 20 cross-repo reads per scan, nesting deeper
+  than 4) is now a note, one line per workflow, saying its publishing is not assessed.
+- JSON: `publish_jobs[].reusable` (the callee reference, or null).
+
 ## 0.1.0 (2026-12-28)
 
 First release.

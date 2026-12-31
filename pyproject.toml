@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "whocanpublish"
-version = "0.1.0"
+version = "0.2.0"
 description = "Can one stolen GitHub token publish your package? Joins publish workflows to the live environment, ruleset and secret settings that gate them. Read-only."
 readme = "README.md"
 license = { text = "MIT" }

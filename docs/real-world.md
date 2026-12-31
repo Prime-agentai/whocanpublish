@@ -97,3 +97,21 @@ rules, deployment branch policy, protection apps): all three matched.
   that. Org-level policies (fine-grained token restrictions, SSO, 2FA) are the control there.
 * **Settings an ordinary token cannot read**: ruleset bypass lists, secret lists and classic branch
   protection details need admin. With a read token these are reported as `unknown`.
+
+## 0.2.0: following reusable workflows (2026-12-31)
+
+Found by probing a scratch repository, then replayed against the same recording of the 25 publishers
+(no new network calls for the 24 that never call a reusable workflow in another repository):
+
+* **A cross-repository `uses:` job was invisible.** `uses: acme-org/shared/.github/workflows/pypi.yml@v2`
+  with `secrets: PYPI_TOKEN: ...` produced no publish job and no warning. It is now fetched and
+  assessed, or listed as not assessed.
+* **A local callee showed `workflow_call` as its only trigger**, hiding that a tag push starts it. It
+  now carries the caller's trigger.
+* Against the recording: 22 of 25 repositories produced exactly the same publish jobs as before;
+  one (a large ML library) gained 2 publish jobs reached through a nightly caller workflow; the other
+  2 differed only by notes about callees the recording does not contain.
+* The first version of the notes printed one line per unreadable call, 50 for one CI-heavy repository.
+  They are now one line per callee, with a three-line cap and a summary.
+
+Not done: composite actions that publish inside their own `action.yml` are still not read.

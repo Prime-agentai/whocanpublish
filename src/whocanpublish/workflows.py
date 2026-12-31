@@ -127,6 +127,8 @@ class PublishJob:
     oidc: bool
     triggers: tuple[Trigger, ...]
     steps: list[PublishStep] = field(default_factory=list)
+    # Set when the job lives in a reusable workflow: its path or `owner/repo/path@ref`.
+    reusable: str | None = None
 
     @property
     def ref(self) -> str:
@@ -447,3 +449,41 @@ def parse_workflow(name: str, text: str) -> list[PublishJob]:
             )
         )
     return found
+
+
+@dataclass(frozen=True)
+class ReusableCall:
+    """A job that calls a reusable workflow (``jobs.<id>.uses``)."""
+
+    workflow: str
+    job_id: str
+    line: int
+    uses: str
+    triggers: tuple[Trigger, ...]
+    # Callee secret name -> secrets of the calling repo it receives. None = ``secrets: inherit``.
+    secrets: dict[str, tuple[str, ...]] | None
+
+
+def parse_calls(name: str, text: str) -> list[ReusableCall]:
+    """Jobs in one workflow file that call a reusable workflow instead of running steps."""
+    try:
+        doc = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return []  # parse_workflow reports the YAML error
+    if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), dict):
+        return []
+    triggers = _triggers(doc.get("on", doc.get(True)))
+    out: list[ReusableCall] = []
+    for job_id, job in doc["jobs"].items():
+        if not isinstance(job, dict) or not isinstance(job.get("uses"), str):
+            continue
+        given = job.get("secrets")
+        mapping: dict[str, tuple[str, ...]] | None
+        if isinstance(given, dict):
+            mapping = {str(k): tuple(sorted(secret_names(v))) for k, v in given.items()}
+        elif given == "inherit":
+            mapping = None
+        else:
+            mapping = {}
+        out.append(ReusableCall(name, str(job_id), _job_line(text, str(job_id)), job["uses"].strip(), triggers, mapping))
+    return out

@@ -8,7 +8,7 @@ from urllib.parse import quote
 from .analyze import RepoReport, analyze
 from .settings import fetch
 from .source import Source
-from .workflows import PublishJob, WorkflowError, parse_workflow
+from .reusable import collect_jobs
 
 
 def remote_workflows(src: Source, repo: str, ref: str) -> tuple[dict[str, str], list[str]]:
@@ -48,12 +48,15 @@ def scan_repo(src: Source, repo: str, workflows_dir: Path | None = None, ref: st
         files, errors = local_workflows(workflows_dir), []
     else:
         files, errors = remote_workflows(src, repo, ref or settings.default_branch)
-    jobs: list[PublishJob] = []
-    for name, text in sorted(files.items()):
-        try:
-            jobs.extend(parse_workflow(name, text))
-        except WorkflowError as err:
-            errors.append(str(err))
+
+    def fetch_remote(owner_repo: str, path: str, ref: str) -> tuple[str | None, str]:
+        got = src.get(f"repos/{owner_repo}/contents/{quote(path)}?ref={quote(ref, safe='')}", raw=True)
+        if got.ok and isinstance(got.body, str):
+            return got.body, ""
+        return None, f"HTTP {got.status}"
+
+    jobs, notes = collect_jobs(files, fetch_remote)
+    errors.extend(notes)
     report = analyze(src, settings, jobs)
     report.workflow_errors = errors
     report.workflows_scanned = len(files)
